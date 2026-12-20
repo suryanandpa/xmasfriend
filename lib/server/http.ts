@@ -81,6 +81,25 @@ export function assertSameOrigin(request: NextRequest): void {
   }
 }
 
+/** Public origin for links the organiser will share (respects proxy headers). */
+export function requestOrigin(request: NextRequest): string {
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const proto =
+    forwardedProto === "https"
+      ? "https"
+      : forwardedProto === "http"
+        ? "http"
+        : request.nextUrl.protocol === "https:"
+          ? "https"
+          : "http";
+  const host =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ??
+    request.headers.get("host") ??
+    request.nextUrl.host;
+  if (!/^[A-Za-z0-9.\-:\[\]]+$/.test(host)) return request.nextUrl.origin;
+  return `${proto}://${host}`;
+}
+
 /** Small, strict JSON body reader. Rejects oversized, malformed, non-object bodies. */
 export async function readJsonObject(request: NextRequest): Promise<Record<string, unknown>> {
   const declaredLength = Number(request.headers.get("content-length") ?? "0");

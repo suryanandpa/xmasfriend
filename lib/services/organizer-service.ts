@@ -72,6 +72,14 @@ export const organizerService = {
     );
   },
 
+  /** Mints a one-time, 48-hour rescue link for one participant. Never returns assignment data. */
+  createRescueLink(participantId: string): Promise<{ ok: true; url: string }> {
+    return apiRequest<{ ok: true; url: string }>(
+      `/api/organizer/participants/${encodeURIComponent(participantId)}/rescue-link`,
+      { method: "POST" },
+    );
+  },
+
   startDraw(): Promise<DrawResult> {
     return apiRequest<DrawResult>("/api/organizer/draw", { method: "POST" });
   },

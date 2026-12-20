@@ -55,6 +55,11 @@ import {
   verifyOrganizerToken,
 } from "./crypto";
 import { guardJoinBurst, recordJoinSuccess } from "./rate-limit";
+import {
+  createRescueToken,
+  parseRescueToken,
+  verifyRescueToken,
+} from "./rescue-link";
 import { getSupabaseAdmin } from "./supabase";
 
 /* --------------------------------- Row types -------------------------------- */
@@ -177,6 +182,13 @@ function organizerSessionExpiredError(): ServiceError {
   return new ServiceError(
     "UNAUTHORIZED",
     "Your organiser session has ended. Please enter the passphrase again.",
+  );
+}
+
+function rescueLinkInvalidError(): ServiceError {
+  return new ServiceError(
+    "INVALID_INPUT",
+    "This link has expired or was already used. Ask Surya for a new one.",
   );
 }
 
@@ -924,6 +936,115 @@ export async function removeParticipant(
   }
 
   return buildOrganizerRoom(room);
+}
+
+/* -------------------------------- Rescue ops -------------------------------- */
+
+/**
+ * Organiser-only: mints a 48-hour one-time rescue link for one participant.
+ * Works in every room state (open, closed, finalised) and never reads or
+ * returns assignment data. The token is bound to the participant's current
+ * `recovery_code_hash`, which is never exposed.
+ */
+export async function createRescueLink(
+  token: string | undefined,
+  participantId: string,
+  siteOrigin: string,
+): Promise<{ url: string }> {
+  await assertOrganizer(token);
+  const room = await ensureRoom();
+  if (!isUuid(participantId)) {
+    throw new ServiceError("INVALID_INPUT", "That person is no longer in the group.");
+  }
+
+  const { data, error } = await getSupabaseAdmin()
+    .from("participants")
+    .select("id, room_id, recovery_code_hash")
+    .eq("id", participantId)
+    .eq("room_id", room.id)
+    .maybeSingle();
+  if (error) throw serverError();
+  const participant = data as Pick<ParticipantRow, "id" | "room_id" | "recovery_code_hash"> | null;
+  if (!participant) {
+    throw new ServiceError("INVALID_INPUT", "That person is no longer in the group.");
+  }
+
+  const rescueToken = createRescueToken({
+    roomId: room.id,
+    participantId: participant.id,
+    recoveryCodeHash: participant.recovery_code_hash,
+    key: getRecoveryKey(),
+  });
+  const base = siteOrigin.replace(/\/+$/, "");
+  return { url: `${base}/rescue?t=${encodeURIComponent(rescueToken)}` };
+}
+
+export interface RedeemRescueOutcome {
+  token: string;
+}
+
+/**
+ * Participant rescue redemption. Strictly one-time and race-safe: the deployed
+ * `rotate_recovery` RPC locks the participant row, compares the expected hash,
+ * rotates it to a fresh random value, revokes old sessions, and inserts the
+ * new session atomically. The link becomes invalid immediately afterwards.
+ */
+export async function redeemRescueLink(
+  rawToken: unknown,
+  ipHash: string,
+): Promise<RedeemRescueOutcome> {
+  void ipHash; // Rate limiting is enforced at the route before calling this.
+  const parsed = parseRescueToken(rawToken);
+  if (!parsed || typeof rawToken !== "string") throw rescueLinkInvalidError();
+
+  const room = await ensureRoom();
+  const recoveryKey = getRecoveryKey();
+
+  const { data, error } = await getSupabaseAdmin()
+    .from("participants")
+    .select("id, room_id, recovery_code_hash")
+    .eq("id", parsed.participantId)
+    .eq("room_id", room.id)
+    .maybeSingle();
+  if (error) throw serverError();
+  const participant = data as Pick<ParticipantRow, "id" | "room_id" | "recovery_code_hash"> | null;
+  if (!participant) throw rescueLinkInvalidError();
+
+  const valid = verifyRescueToken(rawToken, {
+    roomId: room.id,
+    participantId: participant.id,
+    expiresAtSeconds: parsed.expiresAtSeconds,
+    recoveryCodeHash: participant.recovery_code_hash,
+    key: recoveryKey,
+  });
+  if (!valid) throw rescueLinkInvalidError();
+
+  const newToken = randomToken(32);
+  const expiresAt = new Date(Date.now() + PARTICIPANT_SESSION_SECONDS * 1000).toISOString();
+
+  const { error: rotateError } = await getSupabaseAdmin().rpc("rotate_recovery", {
+    p_participant_id: participant.id,
+    p_room_id: room.id,
+    p_expected_hash: participant.recovery_code_hash,
+    p_new_hash: hashRecoveryCode(randomToken(32), recoveryKey),
+    p_token_hash: sha256(newToken),
+    p_expires_at: expiresAt,
+  });
+
+  if (rotateError) {
+    const message = rotateError.message ?? "";
+    if (
+      message.includes("RECOVERY_MISMATCH") ||
+      message.includes("Invalid recovery input") ||
+      rotateError.code === "23514" ||
+      rotateError.code === "22023"
+    ) {
+      throw rescueLinkInvalidError();
+    }
+    throw serverError();
+  }
+
+  return { token: newToken };
 }
 
 export async function startDraw(token: string | undefined): Promise<{ finalisedAt: string }> {

@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Copy, Link2, LockKeyhole, Users, X } from "lucide-react";
+import { Check, Copy, Link2, LoaderCircle, LockKeyhole, Users, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
@@ -34,11 +34,15 @@ export function OrganizerOverview({ room, me, onRoomUpdated }: OrganizerOverview
   const [joiningBusy, setJoiningBusy] = useState(false);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [rescueBusyId, setRescueBusyId] = useState<string | null>(null);
+  const [rescueCopiedId, setRescueCopiedId] = useState<string | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rescueCopiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      if (rescueCopiedTimer.current) clearTimeout(rescueCopiedTimer.current);
     };
   }, []);
 
@@ -89,6 +93,38 @@ export function OrganizerOverview({ room, me, onRoomUpdated }: OrganizerOverview
       });
     } finally {
       setJoiningBusy(false);
+    }
+  };
+
+  const handleCopyRescueLink = async (person: OrganizerParticipant) => {
+    if (rescueBusyId) return;
+    setRescueBusyId(person.id);
+    try {
+      const result = await organizerService.createRescueLink(person.id);
+      const success = await copyText(result.url);
+      if (!success) {
+        toast({
+          title: "Couldn’t copy the link",
+          description: "Please try again in a moment.",
+          variant: "error",
+        });
+        return;
+      }
+      setRescueCopiedId(person.id);
+      toast({
+        title: "Link copied",
+        description: `Send this one-time link to ${person.name} privately.`,
+      });
+      if (rescueCopiedTimer.current) clearTimeout(rescueCopiedTimer.current);
+      rescueCopiedTimer.current = setTimeout(() => setRescueCopiedId(null), 2200);
+    } catch (error) {
+      toast({
+        title: "Couldn’t create the link",
+        description: getServiceErrorMessage(error),
+        variant: "error",
+      });
+    } finally {
+      setRescueBusyId(null);
     }
   };
 
@@ -318,42 +354,67 @@ export function OrganizerOverview({ room, me, onRoomUpdated }: OrganizerOverview
                     </p>
                   </div>
 
-                  {!isFinalised ? (
-                    isConfirming ? (
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          loading={isRemoving}
-                          loadingLabel="Removing…"
-                          disabled={removingId !== null}
-                          onClick={() => void handleRemoveParticipant(person)}
-                        >
-                          Remove
-                        </Button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyRescueLink(person)}
+                      disabled={rescueBusyId !== null}
+                      aria-label={`Copy one-time link for ${person.name}`}
+                      title="Copy one-time link"
+                      className={cn(
+                        "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[0.66rem] font-semibold uppercase tracking-[0.08em] transition disabled:pointer-events-none disabled:opacity-40",
+                        rescueCopiedId === person.id
+                          ? "border-gold/55 bg-gold/15 text-gold-bright"
+                          : "border-gold/20 bg-forest-900/40 text-gold/85 hover:border-gold/45 hover:bg-gold/10 hover:text-ivory",
+                      )}
+                    >
+                      {rescueCopiedId === person.id ? (
+                        <Check aria-hidden="true" className="size-3.5" />
+                      ) : rescueBusyId === person.id ? (
+                        <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />
+                      ) : (
+                        <Copy aria-hidden="true" className="size-3.5" />
+                      )}
+                      {rescueCopiedId === person.id ? "Copied!" : "Copy Link"}
+                    </button>
+
+                    {!isFinalised ? (
+                      isConfirming ? (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            loading={isRemoving}
+                            loadingLabel="Removing…"
+                            disabled={removingId !== null}
+                            onClick={() => void handleRemoveParticipant(person)}
+                          >
+                            Remove
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveId(null)}
+                            disabled={isRemoving}
+                            className="grid size-8 place-items-center rounded-full border border-gold/20 text-sage transition hover:border-gold/45 hover:text-ivory disabled:opacity-40"
+                            aria-label={`Cancel removing ${person.name}`}
+                          >
+                            <X aria-hidden="true" className="size-3.5" />
+                          </button>
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => setConfirmRemoveId(null)}
-                          disabled={isRemoving}
-                          className="grid size-8 place-items-center rounded-full border border-gold/20 text-sage transition hover:border-gold/45 hover:text-ivory disabled:opacity-40"
-                          aria-label={`Cancel removing ${person.name}`}
+                          onClick={() => setConfirmRemoveId(person.id)}
+                          disabled={removingId !== null}
+                          aria-label={`Remove ${person.name}`}
+                          title="Remove"
+                          className="grid size-8 shrink-0 place-items-center rounded-full border border-crimson/25 bg-forest-900/40 text-[#f3b4b4] transition hover:border-crimson/55 hover:bg-crimson/15 hover:text-ivory disabled:pointer-events-none disabled:opacity-40"
                         >
-                          <X aria-hidden="true" className="size-3.5" />
+                          <X aria-hidden="true" className="size-4" />
                         </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRemoveId(person.id)}
-                        disabled={removingId !== null}
-                        aria-label={`Remove ${person.name}`}
-                        title="Remove"
-                        className="grid size-8 shrink-0 place-items-center rounded-full border border-crimson/25 bg-forest-900/40 text-[#f3b4b4] transition hover:border-crimson/55 hover:bg-crimson/15 hover:text-ivory disabled:pointer-events-none disabled:opacity-40"
-                      >
-                        <X aria-hidden="true" className="size-4" />
-                      </button>
-                    )
-                  ) : null}
+                      )
+                    ) : null}
+                  </div>
                 </li>
               );
             })}
